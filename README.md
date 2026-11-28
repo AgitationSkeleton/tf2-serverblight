@@ -7,6 +7,16 @@ spot farthest from every human. It screams and stomps like the Horsemann, and it
 BLU alike. Every kill spreads it: a lesser copy in the victim's class rises where they fell.
 Its kills read **SERVERBLIGHT** in the killfeed.
 
+## Screenshots
+| | |
+|---|---|
+| ![The mass rolling past a robot engineer](docs/screenshot-1.png) | ![The mass clinging to the wall above a staircase](docs/screenshot-2.png) |
+| The mass of fused bodies, death-posed and writhing | Coming down from above on 2fort |
+| ![The mass rolling out of a corridor](docs/screenshot-4.png) | ![The mass near the intelligence room](docs/screenshot-5.png) |
+| A copy (the victim's own robot model) leading the mass | Rounding a corner by the intelligence |
+
+![The mass rolling through a base](docs/screenshot-3.png)
+
 ## How it works
 - **Body:** every Serverblight is a `tf_zombie` (the spell-skeleton NextBot) on the Halloween team,
   so its attack code chases both teams. It has none of the Horsemann's presentation: no
