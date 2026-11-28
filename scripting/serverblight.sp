@@ -42,7 +42,7 @@ bool SB_IsBlocked(const char[] text)
 #pragma newdecls required
 #pragma dynamic 2621440   // 10 MB heap: .nav files are read whole into memory
 
-#define PLUGIN_VERSION "1.5.0"
+#define PLUGIN_VERSION "1.5.1"
 
 #define MAX_CRUMBS   2500
 #define MAX_PARTS    12
@@ -506,7 +506,9 @@ void EndEvent(const char[] why)
 	RemoveAll(wasOut);
 	RemoveAllHallu();
 	RestoreQuota();
+	// every event end is announced, with why, including ones that end before it ever appeared
 	if (g_eventActive && (g_eventAppeared || hadMain)) DiscordHeader(":dash: **SERVERBLIGHT HAS DESPAWNED** (%s).", why);
+	else if (g_eventActive) DiscordHeader(":dash: **SERVERBLIGHT EVENT ENDED** before it appeared (%s).", why);
 	g_eventActive = false;
 	g_eventAppeared = false;
 	LogMessage("event ended: %s", why);
@@ -1337,7 +1339,7 @@ void StartEvent(bool leadup)
 	g_leadupActive = true;
 	g_leadupStep = 0;
 	g_leadupSteps = g_cvLeadupSteps.IntValue;
-	Discord(":warning: Something is stirring... (Serverblight lead-up started)");
+	DiscordHeader(":warning: **SERVERBLIGHT EVENT STARTED** - something is stirring (lead-up).");
 	ScheduleLeadup();
 }
 
@@ -1360,9 +1362,8 @@ public Action T_Leadup(Handle t)
 	if (!g_cvEnabled.BoolValue || CountHumans() == 0 || (g_leadupRandom && !g_cvAllowBots.BoolValue && CountBots() > 0))
 	{
 		g_leadupActive = false;
-		Discord("The stirring faded (lead-up abandoned).");
 		g_eventActive = true;
-		EndEvent("lead-up abandoned");
+		EndEvent(!g_cvEnabled.BoolValue ? "disabled" : (CountHumans() == 0 ? "every player left" : "bots joined"));
 		return Plugin_Stop;
 	}
 	if (g_leadupStep >= g_leadupSteps)
@@ -2551,7 +2552,8 @@ public Action Ev_MuteFakeTeam(Event ev, const char[] name, bool dontBroadcast)
 // has escaped like that within the window, the event ends
 void NoteEscape(int victim, Event ev)
 {
-	if (!g_cvEndOnEscape.BoolValue || !g_eventActive || !IsHuman(victim)) return;
+	// only once something is actually out: a pit or lava death during the lead-up is not an escape
+	if (!g_cvEndOnEscape.BoolValue || !g_eventActive || CountBlights(false) == 0 || !IsHuman(victim)) return;
 	if (ev.GetInt("attacker") == ev.GetInt("userid")) return;   // kill/explode binds don't count
 	bool trigger = (ev.GetInt("damagebits") & DMG_FALL) != 0;
 	int inf = ev.GetInt("inflictor_entindex");
