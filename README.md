@@ -48,7 +48,7 @@ Its kills read **SERVERBLIGHT** in the killfeed.
   - When the skeleton's own stuck check fires (it would normally kill itself), the body is moved
     to a hidden spot instead.
   - Any body that makes no real progress for 15 s while someone is alive is moved too.
-- **Leaving:** after its lifetime (180 s main, 60 s copies) a body vanishes once nobody can see
+- **Leaving:** after its lifetime (600 s main, 180 s copies) a body vanishes once nobody can see
   it. At most 45 s later it is removed anyway.
 - **Killing it:** ordinary hits do 20%. Melee does 150%; fire and crits do full damage. Excessive
   firepower (900+ raw damage on one body inside 3 s) makes everything do full damage. It shrieks
@@ -96,6 +96,9 @@ Its kills read **SERVERBLIGHT** in the killfeed.
   and after each kill the body that did it says a pitched-down class "thanks" line.
 - **Contortion:** copies' heads balloon and shrink, and the mass's bodies bulge in and out. True
   per-bone elongation would need a custom model, so it isn't attempted.
+- **No easy way out:** while any body is out, humans can't use `kill`/`explode` or change team or
+  class (`block_suicide`, `block_teamchange`, `block_classchange`). They have to defeat it, jump
+  into a death trigger, or outlast it. Players who haven't joined a team yet can still join one.
 - **Escaping:** if every human dies to a death trigger (`trigger_hurt`, `point_hurt`, a fatal fall)
   within 10 s, they've escaped it the only way out, and the event ends.
 - **Mostly-spawn-room maps:** if the spawn-room volumes would exclude most of a map's nav mesh
@@ -129,13 +132,14 @@ All are `sm_serverblight_*` in `cfg/sourcemod/serverblight.cfg`, each with a des
 | Sound | `screams`, `scream_min/max`, `scream_pitch_min/max`, `scream_layers`, `scream_level`, `mute_skeleton`, `footsteps`, `footstep_stride`, `footstep_level` |
 | Hallucinations | `hallucinations`, `hallucination_chance`, `hallucination_max`, `hallucination_walk`, `hallucination_turn`, `hallucination_become_main`, `hallucination_calls` |
 | Extra sounds and shape | `chat_flesh`, `chat_flesh_volume`, `kill_thanks`, `thanks_pitch_min/max`, `contort` |
-| Endings | `end_on_escape`, `escape_window` |
+| Endings | `end_on_escape`, `escape_window`, `block_suicide`, `block_teamchange`, `block_classchange` |
 | Killing it | `resist`, `weak_melee`, `weak_fire`, `weak_crit`, `burst_damage`, `burst_window`, `weak_cue`, `death_scream` |
 | Killfeed and bodies | `killfeed`, `killfeed_name`, `killicon`, `take_bodies`, `no_gibs` |
 | Spawning | `spawn_hidden`, `spawn_pool`, `spawn_min_dist`, `spawn_level_window`, `avoid_spawnrooms`, `avoid_hurt`, `stuck_relocate`, `spectatable` |
 
 Per-map overrides live in `configs/serverblight_maps.cfg`. For example, `spawn_level_window` keeps spawns
-within a height band around the player spawns, which keeps it out of sealed-off levels far above or below.
+within a height band around the player spawns, which keeps it out of sealed-off levels far above or below. `avoid_spawnrooms "0"`
+exempts a map from the spawn-room rule.
 | tf2cc | `tf2cc`, `tf2cc_bodies`, `tf2cc_scream_share` |
 | Debug | `debug` |
 

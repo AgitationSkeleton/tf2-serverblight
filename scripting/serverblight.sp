@@ -42,7 +42,7 @@ bool SB_IsBlocked(const char[] text)
 #pragma newdecls required
 #pragma dynamic 2621440   // 10 MB heap: .nav files are read whole into memory
 
-#define PLUGIN_VERSION "1.4.0"
+#define PLUGIN_VERSION "1.5.0"
 
 #define MAX_CRUMBS   2500
 #define MAX_PARTS    12
@@ -85,6 +85,7 @@ ConVar g_cvLevelWindow;
 ConVar g_cvChatFlesh, g_cvChatFleshVolume, g_cvKillThanks, g_cvThanksPitchMin, g_cvThanksPitchMax;
 ConVar g_cvEndOnEscape, g_cvEscapeWindow;
 ConVar g_cvContort;
+ConVar g_cvBlockSuicide, g_cvBlockTeam, g_cvBlockClass;
 ConVar g_cvHallu, g_cvHalluChance, g_cvHalluMax, g_cvHalluTurn, g_cvHalluBecomeMain, g_cvHalluWalk, g_cvHalluCalls;
 
 // hallucinations: fake players standing or walking where a human can see them
@@ -321,7 +322,7 @@ public void OnPluginStart()
 	g_cvDamage       = CreateConVar("sm_serverblight_damage", "45", "Main body damage per hit (the skeleton's own is 30). 0 = unchanged.", _, true, 0.0);
 	g_cvScale        = CreateConVar("sm_serverblight_scale", "1.2", "Main body model scale.", _, true, 0.3, true, 3.0);
 	g_cvHeadScale    = CreateConVar("sm_serverblight_head_scale", "1.0", "Head scale of every body. 1 = normal.", _, true, 0.2, true, 4.0);
-	g_cvLifetime     = CreateConVar("sm_serverblight_lifetime", "180", "Seconds the main body hunts before it tries to leave (it leaves once nobody can see it).", _, true, 10.0);
+	g_cvLifetime     = CreateConVar("sm_serverblight_lifetime", "600", "Seconds the main body hunts before it tries to leave (it leaves once nobody can see it).", _, true, 10.0);
 	g_cvMaxLinger    = CreateConVar("sm_serverblight_max_linger", "45", "Extra seconds a body waits to be unseen before it is removed anyway.", _, true, 0.0);
 
 	g_cvAmalgam      = CreateConVar("sm_serverblight_amalgam", "1", "Main body is a rolling mass of fused bodies (on an invisible skeleton). 0 = a plain visible skeleton.", _, true, 0.0, true, 1.0);
@@ -338,7 +339,7 @@ public void OnPluginStart()
 	g_cvCopyChain    = CreateConVar("sm_serverblight_copy_chain", "1", "Copies' kills spread copies too.", _, true, 0.0, true, 1.0);
 	g_cvCopyHealth   = CreateConVar("sm_serverblight_copy_health", "450", "Copy health.", _, true, 1.0);
 	g_cvCopyDamage   = CreateConVar("sm_serverblight_copy_damage", "30", "Copy damage per hit. 0 = unchanged (30).", _, true, 0.0);
-	g_cvCopyLifetime = CreateConVar("sm_serverblight_copy_lifetime", "60", "Seconds a copy hunts before it tries to leave.", _, true, 5.0);
+	g_cvCopyLifetime = CreateConVar("sm_serverblight_copy_lifetime", "180", "Seconds a copy hunts before it tries to leave.", _, true, 5.0);
 	g_cvCopyScale    = CreateConVar("sm_serverblight_copy_scale", "1.0", "Copy model scale.", _, true, 0.3, true, 3.0);
 	g_cvCopyDelay    = CreateConVar("sm_serverblight_copy_delay", "1.5", "Seconds after the kill before the copy rises.", _, true, 0.0, true, 10.0);
 
@@ -389,6 +390,9 @@ public void OnPluginStart()
 	g_cvThanksPitchMax = CreateConVar("sm_serverblight_thanks_pitch_max", "85", "Highest pitch of the thanks line.", _, true, 10.0, true, 255.0);
 	g_cvEndOnEscape  = CreateConVar("sm_serverblight_end_on_escape", "1", "End the event when every human player dies to a death trigger (trigger_hurt, point_hurt, a fatal fall) within sm_serverblight_escape_window: they escaped it the only way out.", _, true, 0.0, true, 1.0);
 	g_cvEscapeWindow = CreateConVar("sm_serverblight_escape_window", "10", "Seconds within which every human must die to a death trigger for the event to end.", _, true, 1.0, true, 120.0);
+	g_cvBlockSuicide = CreateConVar("sm_serverblight_block_suicide", "1", "While any body is out, human players cannot use kill or explode: they have to defeat it, jump into a death trigger, or outlast it.", _, true, 0.0, true, 1.0);
+	g_cvBlockTeam    = CreateConVar("sm_serverblight_block_teamchange", "1", "While any body is out, human players cannot change team or go to spectator.", _, true, 0.0, true, 1.0);
+	g_cvBlockClass   = CreateConVar("sm_serverblight_block_classchange", "1", "While any body is out, human players cannot change class.", _, true, 0.0, true, 1.0);
 	g_cvContort      = CreateConVar("sm_serverblight_contort", "1", "Distort its bodies at random: copies' heads balloon and shrink, the mass's bodies bulge in and out. (Per-bone elongation would need a custom model.)", _, true, 0.0, true, 1.0);
 	g_cvHallu        = CreateConVar("sm_serverblight_hallucinations", "1", "Paranoia chat can come with a hallucination: a fake player standing or walking somewhere a human can see, in the team colour of the chat line.", _, true, 0.0, true, 1.0);
 	g_cvHalluChance  = CreateConVar("sm_serverblight_hallucination_chance", "0.4", "Chance a paranoia chat line also shows a hallucination of its speaker.", _, true, 0.0, true, 1.0);
@@ -419,6 +423,13 @@ public void OnPluginStart()
 	RegAdminCmd("sm_serverblight_reloadlines", Cmd_ReloadLines, ADMFLAG_CONFIG, "Reload configs/serverblight_lines.txt");
 
 	HookEvent("player_death", Ev_PlayerDeath, EventHookMode_Pre);
+	AddCommandListener(Cmd_Escape, "kill");
+	AddCommandListener(Cmd_Escape, "explode");
+	AddCommandListener(Cmd_Escape, "jointeam");
+	AddCommandListener(Cmd_Escape, "spectate");
+	AddCommandListener(Cmd_Escape, "autoteam");
+	AddCommandListener(Cmd_Escape, "joinclass");
+	AddCommandListener(Cmd_Escape, "join_class");
 	HookEvent("player_connect_client", Ev_MuteFake, EventHookMode_Pre);
 	HookEvent("player_connect", Ev_MuteFake, EventHookMode_Pre);
 	HookEvent("player_disconnect", Ev_MuteFake, EventHookMode_Pre);
@@ -942,7 +953,15 @@ public Action T_MapSetup(Handle t)
 	{
 		KeyValues kv = new KeyValues("serverblight_maps");
 		if (kv.ImportFromFile(mpath) && kv.JumpToKey(g_mapName))
+		{
 			g_levelWindow = kv.GetFloat("spawn_level_window", g_levelWindow);
+			// "avoid_spawnrooms" "0": this map is exempt from the spawn-room rule
+			if (kv.GetNum("avoid_spawnrooms", 1) == 0 && g_roomCount > 0)
+			{
+				LogMessage("%s: exempt from the spawn-room rule (configs/serverblight_maps.cfg)", g_mapName);
+				g_roomCount = 0;
+			}
+		}
 		delete kv;
 	}
 	if (g_levelWindow > 0.0 && g_levelKnown)
@@ -2686,6 +2705,23 @@ public Action OnSound(int clients[MAXPLAYERS], int &numClients, char sample[PLAT
 	if (StrContains(sample, "skeleton", false) != -1 || StrContains(soundEntry, "skeleton", false) != -1)
 		return Plugin_Stop;
 	return Plugin_Continue;
+}
+
+// ---------------------------------------------------------------- no easy way out
+// while a body is out, humans can't kill/explode themselves or change team or class: they have
+// to defeat it, jump into a death trigger, or outlast it
+public Action Cmd_Escape(int client, const char[] command, int argc)
+{
+	if (!IsHuman(client) || !g_cvEnabled.BoolValue || CountBlights(false) == 0) return Plugin_Continue;
+	bool suicide = StrEqual(command, "kill", false) || StrEqual(command, "explode", false);
+	bool cls = StrEqual(command, "joinclass", false) || StrEqual(command, "join_class", false);
+	if (suicide && !g_cvBlockSuicide.BoolValue) return Plugin_Continue;
+	if (cls && !g_cvBlockClass.BoolValue) return Plugin_Continue;
+	if (!suicide && !cls && !g_cvBlockTeam.BoolValue) return Plugin_Continue;
+	// unassigned players still have to be able to join a team at all
+	if (!suicide && !cls && GetClientTeam(client) < 2) return Plugin_Continue;
+	PrintToChat(client, "\x07AA2222%s", suicide ? "It won't let you go that easily." : "You can't hide from it like that.");
+	return Plugin_Handled;
 }
 
 // ---------------------------------------------------------------- commands
