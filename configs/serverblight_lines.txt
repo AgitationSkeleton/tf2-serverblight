@@ -1,0 +1,40 @@
+// Serverblight lead-up beats. One per line: kind|name|team|text   (// starts a comment)
+// The plugin picks lines at random during a lead-up. If this file is missing or empty, the
+// same built-in list is used. Reload after editing: sm_serverblight_reloadlines
+//
+//   chat|<name>|<red|blue|deadred|deadblue|grey>|<message>   fake player chat ("dead" adds *DEAD*)
+//   join|<name>||                                            "<name> has joined the game"
+//   leave|<name>|<reason>                                    "<name> left the game (<reason>)"
+//   center|||<text>                                          center-screen text
+//   sound|lure||    distant, pitched-down help-me call / evil laugh from an unseen spot
+//   sound|steps||   a few distant giant footfalls from an unseen spot
+//   sound|scream||  a distant scream from an unseen spot
+//   echo|||         replay a real player's earlier public chat line under *DEAD*
+//
+// Players it has killed this map are also used: their names speak (with their own earlier
+// chat when there is some) a third of the time.
+
+// The Empty Server
+chat|dicksalot|red|where yall at
+chat|dicksalot|red|idle server bs
+chat|dicksalot|red|why cant i disconnect
+chat|dicksalot|red|why cant i disconnect
+leave|Breadolphin|Disconnect by user.
+chat|Hector0n|blue|come over here
+sound|lure||
+center|||DON'T LET IT TAKE YOU ALIVE
+chat|GUILLIESUIT|blue|I like this new weapon.
+
+// The Empty Server: Migration
+chat|GUILLIESUIT|deadblue|I'm having so much fun!
+chat|GUILLIESUIT|deadblue|I'm having so much fun!
+join|JonyDany12||
+chat|JonyDany12|red|hello?
+
+// SERVERBLIGHT
+chat|scubamaster96|red|we go together
+chat|scubamaster96|deadred|we go together
+join|Directionz||
+sound|steps||
+sound|scream||
+echo|||
