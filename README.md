@@ -86,6 +86,20 @@ Its kills read **SERVERBLIGHT** in the killfeed.
   Victims are remembered and speak with their own chat. While it hunts, the beats come every
   20-35 s when it is far from everyone, speeding up to every ~4 s when a body is next to a human.
   Lines are editable in `configs/serverblight_lines.txt`.
+- **Hallucinations:** a paranoia chat line can bring a fake player with it. It wears the speaker's own
+  class (or custom model) when that player is real, or a stranger's otherwise, in the line's team
+  colour. It stands idle or walks (its run animation, following the floor) somewhere a living human
+  can see it, and calls out class "help me" lines at normal or lower pitch. Walk up to it and it
+  vanishes, or sometimes turns hostile: a clone with its identity, or during a lead-up the
+  Serverblight itself.
+- **Sounds of its chat:** every fake chat line comes with a wet flesh impact (HL2 base content),
+  and after each kill the body that did it says a pitched-down class "thanks" line.
+- **Contortion:** copies' heads balloon and shrink, and the mass's bodies bulge in and out. True
+  per-bone elongation would need a custom model, so it isn't attempted.
+- **Escaping:** if every human dies to a death trigger (`trigger_hurt`, `point_hurt`, a fatal fall)
+  within 10 s, they've escaped it the only way out, and the event ends.
+- **Mostly-spawn-room maps:** if the spawn-room volumes would exclude most of a map's nav mesh
+  (hangout maps), spawn rooms are ignored on that map, while death barriers still apply.
 - **tf2cc:** if the tf2cc custom-classes plugin is loaded (its `tf2cc` library) and its models
   exist, the Mercenary and Civilian join the mass, with at least one guaranteed, and about a third
   of its screams come from their voice sets. Copies of tf2cc players wear the victim's own custom
@@ -113,9 +127,15 @@ All are `sm_serverblight_*` in `cfg/sourcemod/serverblight.cfg`, each with a des
 | Mass | `amalgam`, `amalgam_fused`, `amalgam_radius`, `amalgam_roll`, `amalgam_tumble`, `amalgam_frozen`, `amalgam_twitch`, `undead_skins` |
 | Copies | `copies`, `copy_max`, `copy_chain`, `copy_health`, `copy_damage`, `copy_lifetime`, `copy_scale`, `copy_delay` |
 | Sound | `screams`, `scream_min/max`, `scream_pitch_min/max`, `scream_layers`, `scream_level`, `mute_skeleton`, `footsteps`, `footstep_stride`, `footstep_level` |
+| Hallucinations | `hallucinations`, `hallucination_chance`, `hallucination_max`, `hallucination_walk`, `hallucination_turn`, `hallucination_become_main`, `hallucination_calls` |
+| Extra sounds and shape | `chat_flesh`, `chat_flesh_volume`, `kill_thanks`, `thanks_pitch_min/max`, `contort` |
+| Endings | `end_on_escape`, `escape_window` |
 | Killing it | `resist`, `weak_melee`, `weak_fire`, `weak_crit`, `burst_damage`, `burst_window`, `weak_cue`, `death_scream` |
 | Killfeed and bodies | `killfeed`, `killfeed_name`, `killicon`, `take_bodies`, `no_gibs` |
-| Spawning | `spawn_hidden`, `spawn_pool`, `spawn_min_dist`, `avoid_spawnrooms`, `avoid_hurt`, `stuck_relocate`, `spectatable` |
+| Spawning | `spawn_hidden`, `spawn_pool`, `spawn_min_dist`, `spawn_level_window`, `avoid_spawnrooms`, `avoid_hurt`, `stuck_relocate`, `spectatable` |
+
+Per-map overrides live in `configs/serverblight_maps.cfg`. For example, `spawn_level_window` keeps spawns
+within a height band around the player spawns, which keeps it out of sealed-off levels far above or below.
 | tf2cc | `tf2cc`, `tf2cc_bodies`, `tf2cc_scream_share` |
 | Debug | `debug` |
 

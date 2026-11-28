@@ -31,12 +31,18 @@
 #undef REQUIRE_EXTENSIONS
 #include <ripext>
 #define REQUIRE_EXTENSIONS
+// hook for an optional server-side screen of replayed chat lines and names; this build allows everything
+bool SB_IsBlocked(const char[] text)
+{
+	#pragma unused text
+	return false;
+}
 
 #pragma semicolon 1
 #pragma newdecls required
 #pragma dynamic 2621440   // 10 MB heap: .nav files are read whole into memory
 
-#define PLUGIN_VERSION "1.3.0"
+#define PLUGIN_VERSION "1.4.0"
 
 #define MAX_CRUMBS   2500
 #define MAX_PARTS    12
@@ -75,6 +81,30 @@ ConVar g_cvTf2cc, g_cvTf2ccBodies, g_cvTf2ccScreamShare;
 ConVar g_cvDebug;
 ConVar g_cvAllowBots, g_cvRequireNav, g_cvSpawnPool, g_cvObserver, g_cvAvoidHurt;
 ConVar g_cvZeroQuota, g_cvEndOnDeath, g_cvEndOnLoneKill, g_cvEndDelay;
+ConVar g_cvLevelWindow;
+ConVar g_cvChatFlesh, g_cvChatFleshVolume, g_cvKillThanks, g_cvThanksPitchMin, g_cvThanksPitchMax;
+ConVar g_cvEndOnEscape, g_cvEscapeWindow;
+ConVar g_cvContort;
+ConVar g_cvHallu, g_cvHalluChance, g_cvHalluMax, g_cvHalluTurn, g_cvHalluBecomeMain, g_cvHalluWalk, g_cvHalluCalls;
+
+// hallucinations: fake players standing or walking where a human can see them
+#define MAX_HALLU 6
+enum struct Hallu
+{
+	int ref;
+	int id;            // model id (1..9 class, 100/101 tf2cc) for voice and pose layout
+	int skin;
+	bool walking;
+	float dir[3];
+	float expire;
+	float nextCall;
+	char model[PLATFORM_MAX_PATH];
+}
+Hallu g_h[MAX_HALLU];
+int g_halluTick;
+float g_escapedAt[MAXPLAYERS + 1];   // when each player last died to a death trigger
+float g_levelMin, g_levelMax, g_levelWindow;   // player-spawn height range and the allowed band around it
+bool g_levelKnown;
 ConVar g_cvDiscord, g_cvDiscordConfig, g_cvDiscordBeats, g_cvDiscordName, g_cvDiscordRelayCopies;
 
 // ---------------------------------------------------------------- bodies
@@ -99,6 +129,7 @@ float g_rollAngle, g_tumble, g_hubLast[3];
 float g_ballRadius;
 int g_parts[MAX_PARTS];          // the main body's fused bodies
 float g_partRate[MAX_PARTS];
+float g_partScale[MAX_PARTS];
 int g_partCount;
 int g_thinkTick;
 Handle g_thinkTimer;
@@ -126,7 +157,8 @@ char g_mapName[64];
 float g_crumbs[MAX_CRUMBS][3];
 bool g_crumbSeed[MAX_CRUMBS];    // a map-entity seed, not a spot a player stood on (less sure to be walkable)
 int g_crumbCount;
-int g_navAreas;                  // spots loaded from the map's .nav (NextBot-walkable area centres)
+int g_navAreas;
+int g_navExcluded;               // areas left out for being in a spawn room or death barrier                  // spots loaded from the map's .nav (NextBot-walkable area centres)
 #define MAX_NAV 6000
 int g_crumbNav[MAX_CRUMBS];      // nav area index of a spot, -1 if it isn't one
 float g_navCenter[MAX_NAV][3];
@@ -192,6 +224,32 @@ static const char g_lures[][] =
 	"vo/medic_helpme01.mp3", "vo/medic_helpme02.mp3", "vo/heavy_helpme01.mp3", "vo/heavy_helpme02.mp3",
 	"vo/engineer_helpme01.mp3", "vo/demoman_helpme01.mp3", "vo/medic_laughevil01.mp3", "vo/heavy_laughevil01.mp3"
 };
+// a wet impact with every line of its chat (HL2 base content, mounted by TF2)
+static const char g_flesh[][] =
+{
+	"physics/flesh/flesh_impact_bullet1.wav", "physics/flesh/flesh_impact_bullet2.wav", "physics/flesh/flesh_impact_bullet3.wav",
+	"physics/flesh/flesh_impact_bullet4.wav", "physics/flesh/flesh_impact_bullet5.wav",
+	"physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav",
+	"physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav", "physics/flesh/flesh_impact_hard6.wav",
+	"physics/flesh/flesh_squishy_impact_hard1.wav", "physics/flesh/flesh_squishy_impact_hard2.wav",
+	"physics/flesh/flesh_squishy_impact_hard3.wav", "physics/flesh/flesh_squishy_impact_hard4.wav",
+	"physics/flesh/flesh_bloody_impact_hard1.wav"
+};
+// what it says after a kill
+static const char g_thanks[][] =
+{
+	"vo/scout_thanks01.mp3", "vo/scout_thanks02.mp3", "vo/soldier_thanks01.mp3", "vo/soldier_thanks02.mp3",
+	"vo/pyro_thanks01.mp3", "vo/demoman_thanks01.mp3", "vo/demoman_thanks02.mp3", "vo/heavy_thanks01.mp3",
+	"vo/heavy_thanks02.mp3", "vo/heavy_thanks03.mp3", "vo/engineer_thanks01.mp3", "vo/medic_thanks01.mp3",
+	"vo/medic_thanks02.mp3", "vo/sniper_thanks01.mp3", "vo/sniper_thanks02.mp3", "vo/spy_thanks01.mp3",
+	"vo/spy_thanks02.mp3", "vo/spy_thanks03.mp3"
+};
+static const char g_ccThanks[][] =
+{
+	"vo/custom/mercenary_thanks01.wav", "vo/custom/mercenary_thanks02.wav", "vo/custom/civilian_thanks01.wav",
+	"vo/custom/civilian_thanks02.wav", "vo/custom/civilian_thanks03.wav", "vo/custom/civilian_thanks04.wav"
+};
+
 static const char g_footsteps[][] = { "player/footsteps/giant1.wav", "player/footsteps/giant2.wav" };
 
 bool g_ccLoaded;       // tf2cc library present
@@ -323,6 +381,22 @@ public void OnPluginStart()
 	g_cvTf2ccScreamShare = CreateConVar("sm_serverblight_tf2cc_scream_share", "0.35", "Share of screams from the Mercenary/Civilian voice sets when tf2cc is on.", _, true, 0.0, true, 1.0);
 	g_cvDebug        = CreateConVar("sm_serverblight_debug", "0", "Log decisions to the SourceMod log.", _, true, 0.0, true, 1.0);
 	g_cvAvoidHurt    = CreateConVar("sm_serverblight_avoid_hurt", "1", "Never appear in, and push any body back out of, trigger_hurt volumes (death barriers, pits, kill floors).", _, true, 0.0, true, 1.0);
+	g_cvLevelWindow  = CreateConVar("sm_serverblight_spawn_level_window", "0", "If above 0, spawn spots must lie within this many units above/below the map's player spawn heights (keeps it out of sealed-off levels far above or below). Per-map values in configs/serverblight_maps.cfg override this.", _, true, 0.0);
+	g_cvChatFlesh    = CreateConVar("sm_serverblight_chat_flesh", "1", "Every line of its chat plays a random flesh impact for everyone.", _, true, 0.0, true, 1.0);
+	g_cvChatFleshVolume = CreateConVar("sm_serverblight_chat_flesh_volume", "0.8", "Volume of the chat flesh impact.", _, true, 0.0, true, 1.0);
+	g_cvKillThanks   = CreateConVar("sm_serverblight_kill_thanks", "1", "After a kill, the body that did it says a random class 'thanks' line.", _, true, 0.0, true, 1.0);
+	g_cvThanksPitchMin = CreateConVar("sm_serverblight_thanks_pitch_min", "65", "Lowest pitch of the thanks line (100 = normal).", _, true, 10.0, true, 255.0);
+	g_cvThanksPitchMax = CreateConVar("sm_serverblight_thanks_pitch_max", "85", "Highest pitch of the thanks line.", _, true, 10.0, true, 255.0);
+	g_cvEndOnEscape  = CreateConVar("sm_serverblight_end_on_escape", "1", "End the event when every human player dies to a death trigger (trigger_hurt, point_hurt, a fatal fall) within sm_serverblight_escape_window: they escaped it the only way out.", _, true, 0.0, true, 1.0);
+	g_cvEscapeWindow = CreateConVar("sm_serverblight_escape_window", "10", "Seconds within which every human must die to a death trigger for the event to end.", _, true, 1.0, true, 120.0);
+	g_cvContort      = CreateConVar("sm_serverblight_contort", "1", "Distort its bodies at random: copies' heads balloon and shrink, the mass's bodies bulge in and out. (Per-bone elongation would need a custom model.)", _, true, 0.0, true, 1.0);
+	g_cvHallu        = CreateConVar("sm_serverblight_hallucinations", "1", "Paranoia chat can come with a hallucination: a fake player standing or walking somewhere a human can see, in the team colour of the chat line.", _, true, 0.0, true, 1.0);
+	g_cvHalluChance  = CreateConVar("sm_serverblight_hallucination_chance", "0.4", "Chance a paranoia chat line also shows a hallucination of its speaker.", _, true, 0.0, true, 1.0);
+	g_cvHalluMax     = CreateConVar("sm_serverblight_hallucination_max", "2", "Most hallucinations at once.", _, true, 0.0, true, 6.0);
+	g_cvHalluWalk    = CreateConVar("sm_serverblight_hallucination_walk", "0.6", "Share of hallucinations that walk (the rest stand idle).", _, true, 0.0, true, 1.0);
+	g_cvHalluTurn    = CreateConVar("sm_serverblight_hallucination_turn", "0.35", "Chance an approached hallucination turns hostile instead of vanishing.", _, true, 0.0, true, 1.0);
+	g_cvHalluBecomeMain = CreateConVar("sm_serverblight_hallucination_become_main", "0.4", "When one turns hostile during the lead-up, the chance it becomes the Serverblight itself (otherwise a hostile clone of its identity).", _, true, 0.0, true, 1.0);
+	g_cvHalluCalls   = CreateConVar("sm_serverblight_hallucination_calls", "1", "Hallucinations call out 'help me' lines in their class voice at normal or lower pitch.", _, true, 0.0, true, 1.0);
 	g_cvSpawnPool    = CreateConVar("sm_serverblight_spawn_pool", "6", "It appears at a random one of this many farthest unseen spots (1 = always the single farthest).", _, true, 1.0, true, 50.0);
 	g_cvObserver     = CreateConVar("sm_serverblight_spectatable", "1", "Attach a chase camera (info_observer_point) to the main body so spectators can cycle to it.", _, true, 0.0, true, 1.0);
 	g_cvDiscord      = CreateConVar("sm_serverblight_discord", "1", "Relay events (lead-up, appearance, kills, copies, death, leaving) to Discord. Needs the REST in Pawn extension.", _, true, 0.0, true, 1.0);
@@ -354,6 +428,7 @@ public void OnPluginStart()
 	if (um != INVALID_MESSAGE_ID) HookUserMessage(um, UM_BreakModel, true);
 
 	for (int i = 0; i < MAX_BLIGHT; i++) g_b[i].ref = INVALID_ENT_REFERENCE;
+	for (int i = 0; i < MAX_HALLU; i++) g_h[i].ref = INVALID_ENT_REFERENCE;
 	LoadLines();
 	for (int i = 1; i <= MaxClients; i++)
 		if (IsClientInGame(i))
@@ -378,6 +453,7 @@ public void OnLibraryRemoved(const char[] name)
 public void OnPluginEnd()
 {
 	RemoveAll(false);
+	RemoveAllHallu();
 	KickFake();
 	RestoreQuota();
 }
@@ -387,6 +463,7 @@ void BeginEvent()
 {
 	if (g_eventActive) return;
 	g_eventActive = true;
+	for (int c = 0; c <= MaxClients; c++) g_escapedAt[c] = 0.0;
 	if (g_cvZeroQuota.BoolValue && g_savedQuota == -1)
 	{
 		ConVar q = FindConVar("tf_bot_quota");
@@ -416,6 +493,7 @@ void EndEvent(const char[] why)
 	bool hadMain = MainSlot() != -1;
 	StopLeadup();
 	RemoveAll(wasOut);
+	RemoveAllHallu();
 	RestoreQuota();
 	if (g_eventActive && (g_eventAppeared || hadMain)) DiscordHeader(":dash: **SERVERBLIGHT HAS DESPAWNED** (%s).", why);
 	g_eventActive = false;
@@ -459,6 +537,10 @@ public void OnMapStart()
 	for (int i = 0; i < sizeof(g_screams); i++) PrecacheSound(g_screams[i], true);
 	for (int i = 0; i < sizeof(g_lures); i++) PrecacheSound(g_lures[i], true);
 	for (int i = 0; i < sizeof(g_footsteps); i++) PrecacheSound(g_footsteps[i], true);
+	for (int i = 0; i < sizeof(g_flesh); i++) PrecacheSound(g_flesh[i], true);
+	for (int i = 0; i < sizeof(g_thanks); i++) PrecacheSound(g_thanks[i], true);
+	PrecacheHelpLines(false);
+	for (int i = 0; i < MAX_HALLU; i++) g_h[i].ref = INVALID_ENT_REFERENCE;
 	g_ccPrecached = false;
 	g_ccLoaded = LibraryExists("tf2cc");
 	CCActive();
@@ -746,6 +828,8 @@ bool CCActive()
 			if (!FileExists(g_ccModels[i], true)) return false;
 		for (int i = 0; i < sizeof(g_ccModels); i++) PrecacheModel(g_ccModels[i], true);
 		for (int i = 0; i < sizeof(g_ccScreams); i++) PrecacheSound(g_ccScreams[i], true);
+		for (int i = 0; i < sizeof(g_ccThanks); i++) PrecacheSound(g_ccThanks[i], true);
+		PrecacheHelpLines(true);
 		g_ccPrecached = true;
 	}
 	return true;
@@ -780,6 +864,12 @@ int RandomSkin(int id)
 }
 
 // ---------------------------------------------------------------- spawn spots
+bool LevelOK(const float p[3])
+{
+	if (g_levelWindow <= 0.0 || !g_levelKnown) return true;
+	return p[2] >= g_levelMin - g_levelWindow && p[2] <= g_levelMax + g_levelWindow;
+}
+
 bool InHurt(const float p[3])
 {
 	if (!g_cvAvoidHurt.BoolValue) return false;
@@ -836,6 +926,28 @@ public Action T_MapSetup(Handle t)
 		for (int k = 0; k < 3; k++) { g_roomMin[g_roomCount][k] = o[k] + mn[k]; g_roomMax[g_roomCount][k] = o[k] + mx[k]; }
 		g_roomCount++;
 	}
+	// player spawn heights, and this map's spawn-level window (configs/serverblight_maps.cfg)
+	g_levelKnown = false;
+	e = -1;
+	while ((e = FindEntityByClassname(e, "info_player_teamspawn")) != -1)
+	{
+		GetEntPropVector(e, Prop_Data, "m_vecAbsOrigin", o);
+		if (!g_levelKnown) { g_levelMin = o[2]; g_levelMax = o[2]; g_levelKnown = true; }
+		else { if (o[2] < g_levelMin) g_levelMin = o[2]; if (o[2] > g_levelMax) g_levelMax = o[2]; }
+	}
+	g_levelWindow = g_cvLevelWindow.FloatValue;
+	char mpath[PLATFORM_MAX_PATH];
+	BuildPath(Path_SM, mpath, sizeof(mpath), "configs/serverblight_maps.cfg");
+	if (FileExists(mpath))
+	{
+		KeyValues kv = new KeyValues("serverblight_maps");
+		if (kv.ImportFromFile(mpath) && kv.JumpToKey(g_mapName))
+			g_levelWindow = kv.GetFloat("spawn_level_window", g_levelWindow);
+		delete kv;
+	}
+	if (g_levelWindow > 0.0 && g_levelKnown)
+		LogMessage("%s: spawn level %.0f..%.0f (player spawns %.0f..%.0f, window %.0f)", g_mapName, g_levelMin - g_levelWindow, g_levelMax + g_levelWindow, g_levelMin, g_levelMax, g_levelWindow);
+
 	g_hurtCount = 0;
 	e = -1;
 	while ((e = FindEntityByClassname(e, "trigger_hurt")) != -1 && g_hurtCount < MAX_HURTS)
@@ -848,6 +960,14 @@ public Action T_MapSetup(Handle t)
 		g_hurtCount++;
 	}
 	LoadNavAreas();
+	// maps that are mostly spawn room (hangout maps): spawn-room rules would leave it nowhere to go
+	if (g_roomCount > 0 && g_navExcluded > g_navAreas)
+	{
+		LogMessage("%s: spawn rooms cover most of the nav mesh; ignoring them on this map", g_mapName);
+		g_roomCount = 0;
+		g_crumbCount = 0;
+		LoadNavAreas();
+	}
 	static const char classes[][] = { "item_healthkit_small", "item_healthkit_medium", "item_healthkit_full",
 		"item_ammopack_small", "item_ammopack_medium", "item_ammopack_full", "item_teamflag",
 		"team_control_point", "info_powerup_spawn", "tf_halloween_pickup", "info_target", "path_track" };
@@ -1029,6 +1149,7 @@ void LoadNavAreas()
 	for (int a = 0; a < g_navTotal; a++) g_navRoot[a] = NavFind(a);
 	int roots = 0;
 	for (int a = 0; a < g_navTotal; a++) if (g_navRoot[a] == a) roots++;
+	g_navExcluded = inRoom;
 	LogMessage("%s: nav v%d.%d, %d areas, %d used as spots (%d narrow, %d in spawn rooms or death barriers), %d connections, %d connected pieces", g_mapName, ver, sub, n, g_navAreas, narrow, inRoom, nConn, roots);
 }
 
@@ -1065,7 +1186,7 @@ bool FindHiddenSpot(float out[3], bool requireHidden)
 		int n = 0;
 		for (int i = 0; i < g_crumbCount; i++)
 		{
-			if (g_crumbSeed[i] != seeds || !CrumbReachable(i)) continue;
+			if (g_crumbSeed[i] != seeds || !CrumbReachable(i) || !LevelOK(g_crumbs[i])) continue;
 			float d = NearestPlayerDist(g_crumbs[i]);
 			if (d < tiers[tier]) continue;
 			if (requireHidden && VisibleToAnyone(g_crumbs[i])) continue;
@@ -1114,7 +1235,7 @@ bool FindFarthestFromHumans(float out[3], bool requireHidden)
 	for (int i = 0; i < g_crumbCount; i++)
 	{
 		dist[i] = NearestHumanDist(g_crumbs[i]);
-		used[i] = !CrumbReachable(i);
+		used[i] = !CrumbReachable(i) || !LevelOK(g_crumbs[i]);
 		if (!g_crumbSeed[i]) haveReal = true;
 	}
 	// walk down from the farthest, collect the first `pool` unseen spots, pick one at random
@@ -1149,6 +1270,7 @@ bool FindFarthestSpot(float out[3])
 	float best = -1.0;
 	for (int i = 0; i < g_crumbCount; i++)
 	{
+		if (!LevelOK(g_crumbs[i])) continue;
 		float d = NearestPlayerDist(g_crumbs[i]);
 		if (d > best) { best = d; out = g_crumbs[i]; }
 	}
@@ -1349,7 +1471,7 @@ bool PlayBeat()
 		char real[MAX_NAME_LENGTH];
 		int t; bool d;
 		// someone who left earlier "joins" again
-		bool useReal = UseRealName() && PickRealName(0, real, sizeof(real), t, d);
+		bool useReal = UseRealName() && PickRealName(0, real, sizeof(real), t, d) && !SB_IsBlocked(real);
 		PrintToChatAll("\x01%s has joined the game", useReal ? real : f[1]);
 		if (g_cvDiscordBeats.BoolValue) { char en[96]; DiscordEscape(useReal ? real : f[1], en, sizeof(en)); Discord(":inbox_tray: %s has joined the game", en); }
 		return true;
@@ -1360,7 +1482,7 @@ bool PlayBeat()
 		char real[MAX_NAME_LENGTH];
 		int t; bool d;
 		// a player who is still here "leaves"
-		bool useReal = UseRealName() && PickRealName(1, real, sizeof(real), t, d);
+		bool useReal = UseRealName() && PickRealName(1, real, sizeof(real), t, d) && !SB_IsBlocked(real);
 		PrintToChatAll("\x01%s left the game (%s)", useReal ? real : f[1], (n > 2 && f[2][0]) ? f[2] : "Disconnect by user.");
 		if (g_cvDiscordBeats.BoolValue) { char en[96]; DiscordEscape(useReal ? real : f[1], en, sizeof(en)); Discord(":outbox_tray: %s left the game", en); }
 		return true;
@@ -1420,6 +1542,7 @@ public Action T_DistantStep(Handle t, DataPack dp)
 // TF2 chat format: team-coloured name, " :  ", message; "*DEAD* " in front for dead players
 void FakeChat(const char[] name, int team, bool dead, const char[] text)
 {
+	if (SB_IsBlocked(name) || SB_IsBlocked(text)) return;
 	char color[8];
 	switch (team)
 	{
@@ -1428,6 +1551,10 @@ void FakeChat(const char[] name, int team, bool dead, const char[] text)
 		default: strcopy(color, sizeof(color), "CCCCCC");
 	}
 	PrintToChatAll("\x01%s\x07%s%s\x01 :  %s", dead ? "*DEAD* " : "", color, name, text);
+	if ((g_eventActive || g_leadupActive) && GetRandomFloat(0.0, 1.0) < g_cvHalluChance.FloatValue)
+		SpawnHallucination(team, name);
+	if (g_cvChatFlesh.BoolValue)
+		EmitSoundToAll(g_flesh[GetRandomInt(0, sizeof(g_flesh) - 1)], SOUND_FROM_PLAYER, SNDCHAN_AUTO, SNDLEVEL_NORMAL, SND_NOFLAGS, g_cvChatFleshVolume.FloatValue, GetRandomInt(85, 110));
 	if (g_cvDiscordBeats.BoolValue)
 	{
 		char en[96], et[300];
@@ -1453,6 +1580,9 @@ public void OnClientSayCommand_Post(int client, const char[] command, const char
 {
 	if (!IsHuman(client) || !sArgs[0] || sArgs[0] == '!' || sArgs[0] == '/' || sArgs[0] == '@') return;
 	if (StrEqual(command, "say_team")) return;   // only lines everyone already saw
+	char who[MAX_NAME_LENGTH];
+	GetClientName(client, who, sizeof(who));
+	if (SB_IsBlocked(sArgs) || SB_IsBlocked(who)) return;
 	GetClientName(client, g_echoName[g_echoNext], MAX_NAME_LENGTH);
 	strcopy(g_echoText[g_echoNext], 128, sArgs);
 	g_echoTeam[g_echoNext] = GetClientTeam(client);
@@ -1614,6 +1744,259 @@ void RemoveObserver()
 	g_observer = INVALID_ENT_REFERENCE;
 }
 
+// ---------------------------------------------------------------- hallucinations
+static const char g_classVoice[10][] = { "", "scout", "sniper", "soldier", "demoman", "medic", "heavy", "pyro", "spy", "engineer" };
+static const int g_helpCount[10] = { 0, 4, 3, 3, 3, 3, 3, 1, 3, 3 };
+
+// move_x / move_y pose-parameter slots per model (they differ between the class rigs)
+int PoseX(int id)
+{
+	switch (id)
+	{
+		case 1, 2, 6: return 4;
+		case 100: return 3;
+		case 101: return 2;
+	}
+	return 5;
+}
+
+int PoseY(int id)
+{
+	switch (id)
+	{
+		case 1, 2, 6: return 5;
+		case 100: return 2;
+		case 101: return 3;
+	}
+	return 4;
+}
+
+void HelpLine(int id, char[] out, int len)
+{
+	if (id == 100) { Format(out, len, "vo/custom/mercenary_helpme0%d.wav", GetRandomInt(1, 3)); return; }
+	if (id == 101) { Format(out, len, "vo/custom/civilian_helpme0%d.wav", GetRandomInt(1, 3)); return; }
+	if (id < 1 || id > 9) id = GetRandomInt(1, 9);
+	Format(out, len, "vo/%s_helpme0%d.mp3", g_classVoice[id], GetRandomInt(1, g_helpCount[id]));
+}
+
+void PrecacheHelpLines(bool cc)
+{
+	char snd[PLATFORM_MAX_PATH];
+	for (int id = 1; id <= 9; id++)
+		for (int k = 1; k <= g_helpCount[id]; k++)
+		{
+			Format(snd, sizeof(snd), "vo/%s_helpme0%d.mp3", g_classVoice[id], k);
+			PrecacheSound(snd, true);
+		}
+	if (cc)
+		for (int k = 1; k <= 3; k++)
+		{
+			Format(snd, sizeof(snd), "vo/custom/mercenary_helpme0%d.wav", k); PrecacheSound(snd, true);
+			Format(snd, sizeof(snd), "vo/custom/civilian_helpme0%d.wav", k); PrecacheSound(snd, true);
+		}
+}
+
+int HalluEnt(int i)
+{
+	int e = EntRefToEntIndex(g_h[i].ref);
+	return (e > MaxClients && IsValidEntity(e)) ? e : -1;
+}
+
+void RemoveHallu(int i)
+{
+	int e = HalluEnt(i);
+	if (e != -1) AcceptEntityInput(e, "Kill");
+	g_h[i].ref = INVALID_ENT_REFERENCE;
+}
+
+void RemoveAllHallu()
+{
+	for (int i = 0; i < MAX_HALLU; i++) if (g_h[i].ref != INVALID_ENT_REFERENCE) RemoveHallu(i);
+}
+
+bool SeesSpot(int c, const float spot[3])
+{
+	float eye[3], pt[3];
+	GetClientEyePosition(c, eye);
+	pt = spot; pt[2] += 48.0;
+	TR_TraceRayFilter(eye, pt, MASK_VISIBLE, RayType_EndPoint, TraceFilterNoPlayers, -1);
+	return !TR_DidHit() || TR_GetFraction() > 0.98;
+}
+
+// a hallucination of `name` (or a stranger) in team `team`'s colour, where a human can see it
+void SpawnHallucination(int team, const char[] name)
+{
+	if (!g_cvHallu.BoolValue || g_crumbCount == 0) return;
+	int active = 0, slot = -1;
+	for (int i = 0; i < MAX_HALLU; i++)
+	{
+		if (HalluEnt(i) != -1) active++;
+		else if (slot == -1) slot = i;
+	}
+	if (slot == -1 || active >= g_cvHalluMax.IntValue) return;
+
+	// whose body: a player of that name wears their own class (or custom model); else a stranger
+	int id = 0;
+	char model[PLATFORM_MAX_PATH], cn[MAX_NAME_LENGTH];
+	model[0] = 0;
+	for (int c = 1; c <= MaxClients; c++)
+	{
+		if (!IsClientInGame(c) || c == g_fake) continue;
+		GetClientName(c, cn, sizeof(cn));
+		if (!StrEqual(cn, name)) continue;
+		id = GetEntProp(c, Prop_Send, "m_iClass");
+		if (HasEntProp(c, Prop_Send, "m_iszCustomModel")) GetEntPropString(c, Prop_Send, "m_iszCustomModel", model, sizeof(model));
+		if (StrContains(model, "mercenary") != -1) id = 100;
+		else if (StrContains(model, "civilian") != -1) id = 101;
+		if (GetClientTeam(c) >= 2) team = GetClientTeam(c);
+		break;
+	}
+	if (id < 1 || (id > 9 && id < 100)) id = RandomModelId();
+	if (!model[0] || !IsModelPrecached(model)) ModelFor(id, model, sizeof(model));
+	int skin = team == 3 ? 1 : (team == 2 ? 0 : GetRandomInt(0, 1));
+
+	// somewhere a living human can see it, not too close
+	int targets[MAXPLAYERS + 1], nt = 0;
+	for (int c = 1; c <= MaxClients; c++) if (IsHuman(c) && IsPlayerAlive(c)) targets[nt++] = c;
+	if (nt == 0) return;
+	int target = targets[GetRandomInt(0, nt - 1)];
+	float to[3], pos[3];
+	GetClientAbsOrigin(target, to);
+	bool found = false;
+	for (int tries = 0; tries < 200 && !found; tries++)
+	{
+		int k = GetRandomInt(0, g_crumbCount - 1);
+		float d = GetVectorDistance(g_crumbs[k], to);
+		if (d < 450.0 || d > 1400.0 || InKeepOut(g_crumbs[k]) || !LevelOK(g_crumbs[k])) continue;
+		if (!SeesSpot(target, g_crumbs[k])) continue;
+		pos = g_crumbs[k];
+		found = true;
+	}
+	if (!found) return;
+
+	bool walking = GetRandomFloat(0.0, 1.0) < g_cvHalluWalk.FloatValue;
+	char anim[24];
+	strcopy(anim, sizeof(anim), walking ? "run_MELEE" : (GetRandomInt(0, 1) ? "stand_MELEE" : "stand_LOSER"));
+	int e = CreateEntityByName("prop_dynamic_override");
+	if (e == -1) return;
+	DispatchKeyValue(e, "model", model);
+	DispatchKeyValue(e, "solid", "0");
+	DispatchKeyValue(e, "DefaultAnim", anim);
+	DispatchSpawn(e);
+	SetEntProp(e, Prop_Send, "m_nSkin", skin);
+	SetEntProp(e, Prop_Send, "m_CollisionGroup", 1);
+	SetVariantString(anim);
+	AcceptEntityInput(e, "SetAnimation");
+	// neutral aim; full forward on move_x when walking
+	SetEntPropFloat(e, Prop_Send, "m_flPoseParameter", 0.5, 0);
+	SetEntPropFloat(e, Prop_Send, "m_flPoseParameter", 0.5, 1);
+	SetEntPropFloat(e, Prop_Send, "m_flPoseParameter", walking ? 1.0 : 0.5, PoseX(id));
+	SetEntPropFloat(e, Prop_Send, "m_flPoseParameter", 0.5, PoseY(id));
+	float ang[3];
+	ang[1] = GetRandomFloat(0.0, 360.0);
+	TeleportEntity(e, pos, ang, NULL_VECTOR);
+
+	g_h[slot].ref = EntIndexToEntRef(e);
+	g_h[slot].id = id;
+	g_h[slot].skin = skin;
+	g_h[slot].walking = walking;
+	GetAngleVectors(ang, g_h[slot].dir, NULL_VECTOR, NULL_VECTOR);
+	g_h[slot].dir[2] = 0.0;
+	float now = GetGameTime();
+	g_h[slot].expire = now + GetRandomFloat(10.0, 22.0);
+	g_h[slot].nextCall = now + GetRandomFloat(0.5, 2.5);
+	strcopy(g_h[slot].model, PLATFORM_MAX_PATH, model);
+	Dbg("hallucination of %s (%s, %s) %.0f units from %N", name, model, walking ? "walking" : "idle", GetVectorDistance(pos, to), target);
+}
+
+void StopWalking(int i, int e)
+{
+	g_h[i].walking = false;
+	SetVariantString("stand_MELEE");
+	AcceptEntityInput(e, "SetAnimation");
+	DispatchKeyValue(e, "DefaultAnim", "stand_MELEE");
+	SetEntPropFloat(e, Prop_Send, "m_flPoseParameter", 0.5, PoseX(g_h[i].id));
+}
+
+void HalluFrame()
+{
+	float now = GetGameTime(), dt = GetTickInterval();
+	bool check = (++g_halluTick % 6 == 0);
+	for (int i = 0; i < MAX_HALLU; i++)
+	{
+		if (g_h[i].ref == INVALID_ENT_REFERENCE) continue;
+		int e = HalluEnt(i);
+		if (e == -1) { g_h[i].ref = INVALID_ENT_REFERENCE; continue; }
+		if (now >= g_h[i].expire) { RemoveHallu(i); continue; }
+		float pos[3];
+		GetEntPropVector(e, Prop_Data, "m_vecAbsOrigin", pos);
+
+		if (g_h[i].walking)
+		{
+			// walk on: follow the floor, stop at walls, ledges and death barriers
+			float next[3], top[3], down[3], ahead[3];
+			for (int k = 0; k < 3; k++) next[k] = pos[k] + g_h[i].dir[k] * 220.0 * dt;
+			top = pos; top[2] += 36.0;
+			for (int k = 0; k < 3; k++) ahead[k] = top[k] + g_h[i].dir[k] * 24.0;
+			TR_TraceRayFilter(top, ahead, MASK_PLAYERSOLID, RayType_EndPoint, TraceFilterNoPlayers, e);
+			if (TR_DidHit()) { StopWalking(i, e); continue; }
+			top = next; top[2] += 24.0;
+			down = next; down[2] -= 48.0;
+			TR_TraceRayFilter(top, down, MASK_PLAYERSOLID, RayType_EndPoint, TraceFilterNoPlayers, e);
+			if (!TR_DidHit()) { StopWalking(i, e); continue; }
+			TR_GetEndPosition(next);
+			if (InKeepOut(next)) { StopWalking(i, e); continue; }
+			TeleportEntity(e, next, NULL_VECTOR, NULL_VECTOR);
+			pos = next;
+		}
+		if (!check) continue;
+
+		if (g_cvHalluCalls.BoolValue && now >= g_h[i].nextCall)
+		{
+			char snd[PLATFORM_MAX_PATH];
+			HelpLine(g_h[i].id, snd, sizeof(snd));
+			EmitSoundToAll(snd, e, SNDCHAN_VOICE, SNDLEVEL_TRAIN, SND_NOFLAGS, 0.9, GetRandomInt(70, 100));
+			g_h[i].nextCall = now + GetRandomFloat(4.0, 9.0);
+		}
+
+		// approached: it vanishes, or turns on them
+		float near = 999999.0, o[3];
+		for (int c = 1; c <= MaxClients; c++)
+		{
+			if (!IsHuman(c) || !IsPlayerAlive(c)) continue;
+			GetClientAbsOrigin(c, o);
+			float d = GetVectorDistance(o, pos);
+			if (d < near) near = d;
+		}
+		if (near > 200.0) continue;
+		char model[PLATFORM_MAX_PATH];
+		strcopy(model, sizeof(model), g_h[i].model);
+		int skin = g_h[i].skin;
+		RemoveHallu(i);
+		if (GetRandomFloat(0.0, 1.0) >= g_cvHalluTurn.FloatValue || !g_cvEnabled.BoolValue)
+		{
+			EmitAmbientSound(g_flesh[GetRandomInt(0, sizeof(g_flesh) - 1)], pos, SOUND_FROM_WORLD, SNDLEVEL_NORMAL, SND_NOFLAGS, 0.7, GetRandomInt(70, 90));
+			continue;
+		}
+		if (g_leadupActive && MainSlot() == -1 && GetRandomFloat(0.0, 1.0) < g_cvHalluBecomeMain.FloatValue)
+		{
+			StopLeadup();
+			SpawnBlight(pos, true, "", -1);
+			LogMessage("a hallucination became the Serverblight");
+		}
+		else
+		{
+			int slot = SpawnBlight(pos, false, model, skin);
+			if (slot != -1)
+			{
+				int z = BlightEnt(slot);
+				if (z != -1) ScreamChorus(z, 1, 1.0);
+				if (g_cvDiscordRelayCopies.BoolValue) Discord("A familiar face turned on them.");
+			}
+		}
+	}
+}
+
 // ---------------------------------------------------------------- the amalgam
 void PickDeathAnim(int id, char[] out, int len)
 {
@@ -1646,7 +2029,8 @@ int MakeBallPart(int hub, int id, const float dir[3], float inset)
 	DispatchSpawn(p);
 	SetEntProp(p, Prop_Send, "m_nSkin", RandomSkin(id));
 	SetEntProp(p, Prop_Send, "m_CollisionGroup", 1);
-	SetEntPropFloat(p, Prop_Send, "m_flModelScale", GetRandomFloat(0.55, 0.9) * g_cvScale.FloatValue);
+	float partScale = GetRandomFloat(0.55, 0.9) * g_cvScale.FloatValue;
+	SetEntPropFloat(p, Prop_Send, "m_flModelScale", partScale);
 
 	float ho[3];
 	GetEntPropVector(hub, Prop_Data, "m_vecAbsOrigin", ho);
@@ -1664,6 +2048,18 @@ int MakeBallPart(int hub, int id, const float dir[3], float inset)
 
 	SetVariantString(anim);
 	AcceptEntityInput(p, "SetAnimation");
+	// sequence 0 is the reference (T) pose: if the chosen animation did not take, try the others
+	if (GetEntProp(p, Prop_Send, "m_nSequence") == 0)
+	{
+		static const char fallback[][] = { "primary_death_headshot", "primary_death_backstab", "taunt_laugh", "dieviolent", "primary_death_burning", "stand_LOSER", "crouch_LOSER" };
+		for (int f = 0; f < sizeof(fallback) && GetEntProp(p, Prop_Send, "m_nSequence") == 0; f++)
+		{
+			SetVariantString(fallback[f]);
+			AcceptEntityInput(p, "SetAnimation");
+			if (GetEntProp(p, Prop_Send, "m_nSequence") != 0) DispatchKeyValue(p, "DefaultAnim", fallback[f]);
+		}
+		if (GetEntProp(p, Prop_Send, "m_nSequence") == 0) Dbg("fused body %s stayed in the reference pose", model);
+	}
 	float rate = GetRandomFloat(0.0, 1.0) < g_cvFrozenShare.FloatValue ? 0.0 : GetRandomFloat(0.15, 0.8);
 	SetEntPropFloat(p, Prop_Send, "m_flCycle", GetRandomFloat(0.2, 0.95));
 	SetEntPropFloat(p, Prop_Send, "m_flPlaybackRate", rate);
@@ -1671,6 +2067,7 @@ int MakeBallPart(int hub, int id, const float dir[3], float inset)
 	{
 		g_parts[g_partCount] = EntIndexToEntRef(p);
 		g_partRate[g_partCount] = rate;
+		g_partScale[g_partCount] = partScale;
 		g_partCount++;
 	}
 	return p;
@@ -1731,6 +2128,12 @@ void BuildBall(int z)
 // pitch turn of the hub) and keep it churning when it stands still
 public void OnGameFrame()
 {
+	HubFrame();
+	HalluFrame();
+}
+
+void HubFrame()
+{
 	int hub = EntRefToEntIndex(g_hub);
 	if (hub <= MaxClients || !IsValidEntity(hub)) return;
 	int slot = MainSlot();
@@ -1770,6 +2173,8 @@ void TwitchParts()
 		if (cyc > 1.0) cyc = 1.0;
 		SetEntPropFloat(p, Prop_Send, "m_flCycle", cyc);
 		SetEntPropFloat(p, Prop_Send, "m_flPlaybackRate", rate);
+		if (g_cvContort.BoolValue && GetRandomInt(0, 4) == 0)
+			SetEntPropFloat(p, Prop_Send, "m_flModelScale", g_partScale[i] * GetRandomFloat(0.82, 1.25));
 	}
 }
 
@@ -1921,6 +2326,8 @@ public Action T_Think(Handle t)
 		}
 
 		if (g_b[i].main && twitch) TwitchParts();
+		if (!g_b[i].main && twitch && g_cvContort.BoolValue && GetRandomInt(0, 2) == 0 && HasEntProp(z, Prop_Send, "m_flHeadScale"))
+			SetEntPropFloat(z, Prop_Send, "m_flHeadScale", GetRandomFloat(0.0, 1.0) < 0.5 ? GetRandomFloat(0.45, 0.85) : GetRandomFloat(1.3, 2.2));
 
 		if (now >= g_b[i].despawnAt)
 		{
@@ -2050,6 +2457,7 @@ public Action OnBlightTakeDamage(int victim, int &attacker, int &inflictor, floa
 		{
 			char kn[64], ek[140];
 			if (killer > 0) GetClientName(killer, kn, sizeof(kn)); else strcopy(kn, sizeof(kn), "something");
+			if (SB_IsBlocked(kn)) strcopy(kn, sizeof(kn), "someone");
 			DiscordEscape(kn, ek, sizeof(ek));
 			Discord(g_b[slot].main ? ":boom: **SERVERBLIGHT WAS DESTROYED** by %s." : "A copy was destroyed by %s.", ek);
 		}
@@ -2120,10 +2528,40 @@ public Action Ev_MuteFakeTeam(Event ev, const char[] name, bool dontBroadcast)
 	return Plugin_Continue;
 }
 
+// a death to a trigger_hurt/point_hurt or a fatal fall during an event; when every human on a team
+// has escaped like that within the window, the event ends
+void NoteEscape(int victim, Event ev)
+{
+	if (!g_cvEndOnEscape.BoolValue || !g_eventActive || !IsHuman(victim)) return;
+	if (ev.GetInt("attacker") == ev.GetInt("userid")) return;   // kill/explode binds don't count
+	bool trigger = (ev.GetInt("damagebits") & DMG_FALL) != 0;
+	int inf = ev.GetInt("inflictor_entindex");
+	if (!trigger && inf > 0 && IsValidEntity(inf))
+	{
+		char cls[64];
+		GetEntityClassname(inf, cls, sizeof(cls));
+		trigger = StrEqual(cls, "trigger_hurt") || StrEqual(cls, "point_hurt");
+	}
+	if (!trigger) return;
+	float now = GetGameTime();
+	g_escapedAt[victim] = now;
+	int humans = 0;
+	for (int c = 1; c <= MaxClients; c++)
+	{
+		if (!IsHuman(c) || GetClientTeam(c) < 2) continue;
+		humans++;
+		if (c != victim && (g_escapedAt[c] <= 0.0 || now - g_escapedAt[c] > g_cvEscapeWindow.FloatValue)) return;
+	}
+	if (humans == 0) return;
+	LogMessage("event: every human (%d) died to a death trigger within %.0fs", humans, g_cvEscapeWindow.FloatValue);
+	ScheduleEnd("they escaped through death");
+}
+
 public Action Ev_PlayerDeath(Event ev, const char[] name, bool dontBroadcast)
 {
 	int victim = GetClientOfUserId(ev.GetInt("userid"));
 	if (victim <= 0 || victim == g_fake) return Plugin_Continue;
+	NoteEscape(victim, ev);
 	int killerSlot = SlotOf(ev.GetInt("inflictor_entindex"));
 	bool byMonster = killerSlot != -1 || (GetGameTime() - g_lastMonsterHit[victim] < 0.3 && ev.GetInt("attacker") == 0 && CountBlights(false) > 0);
 	if (!byMonster) return Plugin_Continue;
@@ -2133,12 +2571,25 @@ public Action Ev_PlayerDeath(Event ev, const char[] name, bool dontBroadcast)
 	{
 		char vn[64], ev2[140];
 		GetClientName(victim, vn, sizeof(vn));
+		if (SB_IsBlocked(vn)) strcopy(vn, sizeof(vn), "someone");
 		DiscordEscape(vn, ev2, sizeof(ev2));
 		Discord(":drop_of_blood: SERVERBLIGHT took **%s**%s.", ev2, IsFakeClient(victim) ? " (bot)" : "");
 	}
 	if (g_cvEndOnLoneKill.BoolValue && IsHuman(victim) && CountHumans() == 1) ScheduleEnd("it took the last one");
 	if (g_cvTakeBodies.BoolValue) CreateTimer(0.1, T_TakeBody, GetClientUserId(victim), TIMER_FLAG_NO_MAPCHANGE);
 	bool killerIsMain = killerSlot != -1 && g_b[killerSlot].main;
+	if (g_cvKillThanks.BoolValue)
+	{
+		int bodySlot = killerSlot != -1 ? killerSlot : MainSlot();
+		int body = bodySlot != -1 ? BlightEnt(bodySlot) : -1;
+		if (body != -1)
+		{
+			char snd[PLATFORM_MAX_PATH];
+			if (CCActive() && GetRandomInt(0, 3) == 0) strcopy(snd, sizeof(snd), g_ccThanks[GetRandomInt(0, sizeof(g_ccThanks) - 1)]);
+			else strcopy(snd, sizeof(snd), g_thanks[GetRandomInt(0, sizeof(g_thanks) - 1)]);
+			EmitSoundToAll(snd, body, SNDCHAN_VOICE, g_cvScreamLevel.IntValue, SND_NOFLAGS, 1.0, GetRandomInt(g_cvThanksPitchMin.IntValue, g_cvThanksPitchMax.IntValue));
+		}
+	}
 	if (g_cvCopies.BoolValue && (killerIsMain || g_cvCopyChain.BoolValue)) QueueCopy(victim);
 
 	if (!g_cvKillfeed.BoolValue || g_fake <= 0 || !IsClientInGame(g_fake)) return Plugin_Continue;
@@ -2211,6 +2662,7 @@ void Assimilate(int victim)
 {
 	char n[MAX_NAME_LENGTH];
 	GetClientName(victim, n, sizeof(n));
+	if (SB_IsBlocked(n)) return;
 	for (int i = 0; i < g_takenCount; i++)
 		if (StrEqual(g_taken[i], n)) return;
 	int slot = g_takenCount < MAX_TAKEN ? g_takenCount++ : GetRandomInt(0, MAX_TAKEN - 1);
