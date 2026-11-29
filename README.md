@@ -99,6 +99,12 @@ Its kills read **SERVERBLIGHT** in the killfeed.
 - **No easy way out:** while any body is out, humans can't use `kill`/`explode` or change team or
   class (`block_suicide`, `block_teamchange`, `block_classchange`). They have to defeat it, jump
   into a death trigger, or outlast it. Players who haven't joined a team yet can still join one.
+- **Winning beats it:** a team winning the round instantly defeats it. Every body despawns and the
+  event ends (`end_on_round_win`).
+- **It grows with the objectives:** as a team nears victory (flag captures out of
+  `tf_flag_caps_per_round`, or its share of the capture points), it raises extra clones of random
+  players, up to `objective_clones` (4) at full progress. That happens when it appears and on every
+  flag or point capture.
 - **Escaping:** if every human dies to a death trigger (`trigger_hurt`, `point_hurt`, a fatal fall)
   within 10 s, they've escaped it the only way out, and the event ends.
 - **Mostly-spawn-room maps:** if the spawn-room volumes would exclude most of a map's nav mesh
@@ -132,7 +138,7 @@ All are `sm_serverblight_*` in `cfg/sourcemod/serverblight.cfg`, each with a des
 | Sound | `screams`, `scream_min/max`, `scream_pitch_min/max`, `scream_layers`, `scream_level`, `mute_skeleton`, `footsteps`, `footstep_stride`, `footstep_level` |
 | Hallucinations | `hallucinations`, `hallucination_chance`, `hallucination_max`, `hallucination_walk`, `hallucination_turn`, `hallucination_become_main`, `hallucination_calls` |
 | Extra sounds and shape | `chat_flesh`, `chat_flesh_volume`, `kill_thanks`, `thanks_pitch_min/max`, `contort` |
-| Endings | `end_on_escape`, `escape_window`, `block_suicide`, `block_teamchange`, `block_classchange` |
+| Endings | `end_on_round_win`, `objective_clones`, `end_on_escape`, `escape_window`, `block_suicide`, `block_teamchange`, `block_classchange` |
 | Killing it | `resist`, `weak_melee`, `weak_fire`, `weak_crit`, `burst_damage`, `burst_window`, `weak_cue`, `death_scream` |
 | Killfeed and bodies | `killfeed`, `killfeed_name`, `killicon`, `take_bodies`, `no_gibs` |
 | Spawning | `spawn_hidden`, `spawn_pool`, `spawn_min_dist`, `spawn_level_window`, `avoid_spawnrooms`, `avoid_hurt`, `stuck_relocate`, `spectatable` |

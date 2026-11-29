@@ -42,7 +42,7 @@ bool SB_IsBlocked(const char[] text)
 #pragma newdecls required
 #pragma dynamic 2621440   // 10 MB heap: .nav files are read whole into memory
 
-#define PLUGIN_VERSION "1.5.1"
+#define PLUGIN_VERSION "1.6.0"
 
 #define MAX_CRUMBS   2500
 #define MAX_PARTS    12
@@ -86,6 +86,8 @@ ConVar g_cvChatFlesh, g_cvChatFleshVolume, g_cvKillThanks, g_cvThanksPitchMin, g
 ConVar g_cvEndOnEscape, g_cvEscapeWindow;
 ConVar g_cvContort;
 ConVar g_cvBlockSuicide, g_cvBlockTeam, g_cvBlockClass;
+ConVar g_cvEndOnRoundWin, g_cvObjClones;
+int g_objClones;   // clones spawned for objective progress during this event
 ConVar g_cvHallu, g_cvHalluChance, g_cvHalluMax, g_cvHalluTurn, g_cvHalluBecomeMain, g_cvHalluWalk, g_cvHalluCalls;
 
 // hallucinations: fake players standing or walking where a human can see them
@@ -393,6 +395,8 @@ public void OnPluginStart()
 	g_cvBlockSuicide = CreateConVar("sm_serverblight_block_suicide", "1", "While any body is out, human players cannot use kill or explode: they have to defeat it, jump into a death trigger, or outlast it.", _, true, 0.0, true, 1.0);
 	g_cvBlockTeam    = CreateConVar("sm_serverblight_block_teamchange", "1", "While any body is out, human players cannot change team or go to spectator.", _, true, 0.0, true, 1.0);
 	g_cvBlockClass   = CreateConVar("sm_serverblight_block_classchange", "1", "While any body is out, human players cannot change class.", _, true, 0.0, true, 1.0);
+	g_cvEndOnRoundWin = CreateConVar("sm_serverblight_end_on_round_win", "1", "A team winning the round instantly defeats it (every body despawns, the event ends).", _, true, 0.0, true, 1.0);
+	g_cvObjClones    = CreateConVar("sm_serverblight_objective_clones", "4", "Extra clones it raises as the round's objectives progress: progress (the higher of a team's flag captures out of tf_flag_caps_per_round, or the share of capture points a team owns) times this. 0 = off.", _, true, 0.0, true, 15.0);
 	g_cvContort      = CreateConVar("sm_serverblight_contort", "1", "Distort its bodies at random: copies' heads balloon and shrink, the mass's bodies bulge in and out. (Per-bone elongation would need a custom model.)", _, true, 0.0, true, 1.0);
 	g_cvHallu        = CreateConVar("sm_serverblight_hallucinations", "1", "Paranoia chat can come with a hallucination: a fake player standing or walking somewhere a human can see, in the team colour of the chat line.", _, true, 0.0, true, 1.0);
 	g_cvHalluChance  = CreateConVar("sm_serverblight_hallucination_chance", "0.4", "Chance a paranoia chat line also shows a hallucination of its speaker.", _, true, 0.0, true, 1.0);
@@ -423,6 +427,9 @@ public void OnPluginStart()
 	RegAdminCmd("sm_serverblight_reloadlines", Cmd_ReloadLines, ADMFLAG_CONFIG, "Reload configs/serverblight_lines.txt");
 
 	HookEvent("player_death", Ev_PlayerDeath, EventHookMode_Pre);
+	HookEvent("teamplay_round_win", Ev_RoundWin);
+	HookEvent("teamplay_flag_event", Ev_FlagEvent);
+	HookEvent("teamplay_point_captured", Ev_PointCaptured);
 	AddCommandListener(Cmd_Escape, "kill");
 	AddCommandListener(Cmd_Escape, "explode");
 	AddCommandListener(Cmd_Escape, "jointeam");
@@ -474,6 +481,7 @@ void BeginEvent()
 {
 	if (g_eventActive) return;
 	g_eventActive = true;
+	g_objClones = 0;
 	for (int c = 0; c <= MaxClients; c++) g_escapedAt[c] = 0.0;
 	if (g_cvZeroQuota.BoolValue && g_savedQuota == -1)
 	{
@@ -1724,6 +1732,7 @@ int SpawnBlight(const float pos[3], bool main, const char[] model, int skin)
 	{
 		BeginEvent();
 		g_eventAppeared = true;
+		CreateTimer(3.0, T_ObjectiveCheck, _, TIMER_FLAG_NO_MAPCHANGE);
 		if (g_cvObserver.BoolValue) AttachObserver(z);
 		DiscordHeader(":skull: **SERVERBLIGHT HAS SPAWNED.** (%d human%s on)", CountHumans(), CountHumans() == 1 ? "" : "s");
 	}
@@ -2707,6 +2716,113 @@ public Action OnSound(int clients[MAXPLAYERS], int &numClients, char sample[PLAT
 	if (StrContains(sample, "skeleton", false) != -1 || StrContains(soundEntry, "skeleton", false) != -1)
 		return Plugin_Stop;
 	return Plugin_Continue;
+}
+
+// ---------------------------------------------------------------- objectives
+// winning the round defeats it outright
+public void Ev_RoundWin(Event ev, const char[] name, bool dontBroadcast)
+{
+	if (!g_cvEndOnRoundWin.BoolValue || !g_eventActive || CountBlights(false) == 0) return;
+	int team = ev.GetInt("team");
+	char why[64];
+	FormatEx(why, sizeof(why), "defeated: %s won the round", team == 2 ? "RED" : (team == 3 ? "BLU" : "a team"));
+	LogMessage("event: %s", why);
+	EndEvent(why);
+}
+
+public void Ev_FlagEvent(Event ev, const char[] name, bool dontBroadcast)
+{
+	if (ev.GetInt("eventtype") == 2) CreateTimer(0.5, T_ObjectiveCheck, _, TIMER_FLAG_NO_MAPCHANGE);   // 2 = captured
+}
+
+public void Ev_PointCaptured(Event ev, const char[] name, bool dontBroadcast)
+{
+	CreateTimer(0.5, T_ObjectiveCheck, _, TIMER_FLAG_NO_MAPCHANGE);
+}
+
+// 0..1: the higher of a team's flag captures out of tf_flag_caps_per_round, or a team's share of
+// the map's control points
+float ObjectiveProgress()
+{
+	float best = 0.0;
+	ConVar capsCv = FindConVar("tf_flag_caps_per_round");
+	int capsNeeded = capsCv != null ? capsCv.IntValue : 0;
+	if (capsNeeded > 0)
+	{
+		int e = -1;
+		while ((e = FindEntityByClassname(e, "tf_team")) != -1)
+		{
+			int t = GetEntProp(e, Prop_Send, "m_iTeamNum");
+			if (t < 2 || !HasEntProp(e, Prop_Send, "m_nFlagCaptures")) continue;
+			float f = float(GetEntProp(e, Prop_Send, "m_nFlagCaptures")) / float(capsNeeded);
+			if (f > best) best = f;
+		}
+	}
+	int total = 0, owned[4];
+	int e = -1;
+	while ((e = FindEntityByClassname(e, "team_control_point")) != -1)
+	{
+		total++;
+		int t = GetEntProp(e, Prop_Send, "m_iTeamNum");
+		if (t >= 0 && t < 4) owned[t]++;
+	}
+	if (total > 0)
+		for (int t = 2; t <= 3; t++)
+		{
+			float f = float(owned[t]) / float(total);
+			if (f > best) best = f;
+		}
+	return best > 1.0 ? 1.0 : best;
+}
+
+public Action T_ObjectiveCheck(Handle t)
+{
+	if (!g_cvEnabled.BoolValue || !g_eventActive || MainSlot() == -1) return Plugin_Stop;
+	int maxObj = g_cvObjClones.IntValue;
+	if (maxObj <= 0) return Plugin_Stop;
+	float progress = ObjectiveProgress();
+	int want = RoundToFloor(progress * float(maxObj) + 0.0001);
+	int spawned = 0;
+	while (g_objClones < want)
+	{
+		g_objClones++;
+		if (SpawnObjectiveClone()) spawned++;
+	}
+	if (spawned > 0)
+	{
+		LogMessage("event: objectives at %.0f%%, %d more clone%s (%d in all)", progress * 100.0, spawned, spawned == 1 ? "" : "s", g_objClones);
+		Discord(":chart_with_upwards_trend: The closer they get to winning, the more of it there is. (%d more)", spawned);
+	}
+	return Plugin_Stop;
+}
+
+// a clone wearing a random player's class in their team colour, somewhere nobody can see
+bool SpawnObjectiveClone()
+{
+	float pos[3];
+	if (!FindHiddenSpot(pos, true)) return false;
+	char model[PLATFORM_MAX_PATH];
+	model[0] = 0;
+	int skin = -1;
+	int pool[MAXPLAYERS + 1], n = 0;
+	for (int c = 1; c <= MaxClients; c++)
+		if (IsClientInGame(c) && c != g_fake && GetClientTeam(c) >= 2) pool[n++] = c;
+	if (n > 0)
+	{
+		int c = pool[GetRandomInt(0, n - 1)];
+		if (HasEntProp(c, Prop_Send, "m_iszCustomModel")) GetEntPropString(c, Prop_Send, "m_iszCustomModel", model, sizeof(model));
+		if (!model[0] || !IsModelPrecached(model))
+		{
+			int cls = GetEntProp(c, Prop_Send, "m_iClass");
+			if (cls >= 1 && cls <= 9) strcopy(model, sizeof(model), g_classModels[cls]);
+		}
+		skin = GetClientTeam(c) == 3 ? 1 : 0;
+	}
+	int slot = SpawnBlight(pos, false, model, skin);
+	if (slot == -1) return false;
+	int z = BlightEnt(slot);
+	if (z != -1) ScreamChorus(z, 1, 1.0);
+	return true;
 }
 
 // ---------------------------------------------------------------- no easy way out
